@@ -1,0 +1,45 @@
+name: Collect Ranked games
+on:
+  schedule:
+    - cron: '23 */4 * * *'
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency: collect
+jobs:
+  collect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install numpy==2.1.3
+      - name: Get earlier totals
+        run: |
+          if git ls-remote --exit-code origin refs/heads/data; then
+            git fetch --depth 1 origin data && git worktree add out FETCH_HEAD && rm out/.git && git worktree prune
+          else mkdir out; fi
+      - uses: actions/cache/restore@v4
+        with:
+          path: cache
+          key: pool-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: pool-
+      - name: Collect
+        env:
+          BS_API_KEY: ${{ secrets.BS_API_KEY }}
+        run: python collect.py
+      - name: Build win rates
+        run: python build.py
+      - uses: actions/cache/save@v4
+        with:
+          path: cache
+          key: pool-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Save totals to the data branch
+        run: |
+          cd out && git init -q -b data && git add -A
+          git -c user.name=collector -c user.email=collector@users.noreply.github.com commit -qm "Totals $(date -u +%F' '%H:%M)"
+          git -c http.extraheader="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)" push -qf "https://github.com/$GITHUB_REPOSITORY" data
+        env:
+          GH_TOKEN: ${{ github.token }}
